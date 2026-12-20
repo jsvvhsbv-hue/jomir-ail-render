@@ -1,0 +1,76 @@
+name: Render Part 1
+
+on:
+  workflow_dispatch:
+    inputs:
+      scale:
+        description: "2 = 4K (3840x2160), 1 = 1080p"
+        default: "2"
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Unzip project
+        run: unzip -q project.zip -d work
+      - name: Chrome libraries & fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 fonts-noto-core || true
+          sudo apt-get install -y -qq libasound2t64 || sudo apt-get install -y -qq libasound2 || true
+      - name: Install packages
+        working-directory: work/jomir-ail-part1
+        run: npm install --no-audit --no-fund
+      - name: Render chunk
+        working-directory: work/jomir-ail-part1
+        run: |
+          A=$(( ${{ matrix.chunk }} * 760 ))
+          B=$(( A + 759 ))
+          if [ "$B" -gt 7594 ]; then B=7594; fi
+          echo "frames $A-$B"
+          npx remotion render JomirAilPart1 part.mp4 --frames=$A-$B --muted --scale=${{ inputs.scale || '2' }} --codec=h264 --crf=18
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.chunk }}
+          path: work/jomir-ail-part1/part.mp4
+          retention-days: 3
+
+  merge:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: parts
+      - name: Join and add voice-over
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          unzip -q project.zip -d work
+          : > list.txt
+          for i in 0 1 2 3 4 5 6 7 8 9; do
+            echo "file '$PWD/parts/part-$i/part.mp4'" >> list.txt
+          done
+          ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -i work/jomir-ail-part1/public/voice.mp3 -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -shortest final.mp4
+          ls -lh final.mp4
+      - name: Publish video as a Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: part1-run-${{ github.run_number }}
+          name: Part 1 final video
+          files: final.mp4
